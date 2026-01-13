@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <title>Thai Checkers Official Rules - VS AI</title>
+    <style>
+        :root {
+            --bg: #121212;
+            --board-dark: #3e5c3b;
+            --board-light: #d6d6c2;
+            --white-piece: #ffffff;
+            --black-piece: #1a1a1a;
+            --highlight: #f1c40f;
+        }
+        body { font-family: 'Sarabun', sans-serif; background: var(--bg); color: white; display: flex; flex-direction: column; align-items: center; padding: 20px; }
+        .game-header { text-align: center; margin-bottom: 10px; }
+        .stats { display: flex; gap: 40px; font-size: 20px; margin-bottom: 15px; background: #333; padding: 10px 30px; border-radius: 10px; }
+        #board { display: grid; grid-template-columns: repeat(8, 65px); grid-template-rows: repeat(8, 65px); border: 10px solid #222; }
+        .cell { width: 65px; height: 65px; display: flex; justify-content: center; align-items: center; position: relative; }
+        .dark { background-color: var(--board-dark); }
+        .light { background-color: var(--board-light); }
+        .piece { width: 50px; height: 50px; border-radius: 50%; cursor: pointer; transition: 0.2s; position: relative; box-shadow: 0 5px 0 #888; }
+        .p1 { background: var(--white-piece); border: 2px solid #ccc; }
+        .p2 { background: var(--black-piece); border: 2px solid #444; box-shadow: 0 5px 0 #000; }
+        .king::after { content: "⭐"; font-size: 25px; color: gold; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); }
+        .selected { outline: 4px solid var(--highlight); transform: scale(1.1); z-index: 5; }
+        .must-eat { box-shadow: 0 0 15px var(--highlight); }
+        .timer { color: #ff4757; font-weight: bold; }
+        .msg { margin-top: 15px; font-weight: bold; height: 24px; color: var(--highlight); }
+        button { margin-top: 15px; padding: 10px 20px; font-size: 16px; cursor: pointer; background: var(--highlight); border: none; font-weight: bold; border-radius: 5px; }
+    </style>
+</head>
+<body>
+
+    <div class="game-header">
+        <h2>หมากฮอสไทย (กติกาทางการ)</h2>
+        <div class="stats">
+            <div>ตาของ: <span id="current-player">สุ่มผู้เล่น...</span></div>
+            <div class="timer">เวลา: <span id="timer-val">120</span> วินาที</div>
+        </div>
+    </div>
+
+    <div id="board"></div>
+    <div class="msg" id="status-msg"></div>
+    <button onclick="initGame()">เริ่มเกมใหม่ / รีเซ็ต</button>
+
+    <script>
+        const BOARD_SIZE = 8;
+        let board = [];
+        let turn = 1; // 1 = White (User), 2 = Black (AI)
+        let selected = null;
+        let timeLeft = 120;
+        let timer;
+        let isGameOver = false;
+        let mustJumpMoves = [];
+
+        function initGame() {
+            isGameOver = false;
+            board = Array(BOARD_SIZE).fill(0).map(() => Array(BOARD_SIZE).fill(0));
+            // ตั้งหมากขาว (ล่าง) 8 ตัว
+            for(let r=6; r<8; r++) for(let c=0; c<8; c++) if((r+c)%2!==0) board[r][c] = 1;
+            // ตั้งหมากดำ (บน) 8 ตัว
+            for(let r=0; r<2; r++) for(let c=0; c<8; c++) if((r+c)%2!==0) board[r][c] = 2;
+
+            turn = Math.random() < 0.5 ? 1 : 2;
+            startTimer();
+            refreshBoard();
+            if(turn === 2) setTimeout(aiPlay, 800);
+        }
+
+        function startTimer() {
+            clearInterval(timer);
+            timeLeft = 120;
+            document.getElementById('timer-val').innerText = timeLeft;
+            timer = setInterval(() => {
+                if(isGameOver) return;
+                timeLeft--;
+                document.getElementById('timer-val').innerText = timeLeft;
+                if(timeLeft <= 0) {
+                    alert("หมดเวลา! " + (turn === 1 ? "ดำ" : "ขาว") + " ชนะ");
+                    isGameOver = true;
+                    clearInterval(timer);
+                }
+            }, 1000);
+        }
+
+        function refreshBoard() {
+            const boardEl = document.getElementById('board');
+            boardEl.innerHTML = '';
+            mustJumpMoves = getBestJumps(turn);
+
+            for(let r=0; r<8; r++) {
+                for(let c=0; c<8; c++) {
+                    const cell = document.createElement('div');
+                    cell.className = `cell ${(r+c)%2===0 ? 'light' : 'dark'}`;
+                    const val = board[r][c];
+                    if(val !== 0) {
+                        const piece = document.createElement('div');
+                        piece.className = `piece ${Math.abs(val)===1 ? 'p1' : 'p2'} ${val < 0 ? 'king' : ''}`;
+                        if(selected && selected.r === r && selected.c === c) piece.classList.add('selected');
+                        if(mustJumpMoves.some(m => m.r === r && m.c === c)) piece.classList.add('must-eat');
+                        piece.onclick = () => onPieceClick(r, c);
+                        cell.appendChild(piece);
+                    }
+                    cell.onclick = () => onCellClick(r, c);
+                    boardEl.appendChild(cell);
+                }
+            }
+            document.getElementById('current-player').innerText = turn === 1 ? "ขาว (คุณ)" : "ดำ (AI)";
+        }
+
+        function onPieceClick(r, c) {
+            if(turn !== 1 || isGameOver) return;
+            if(Math.abs(board[r][c]) !== 1) return;
+            
+            if(mustJumpMoves.length > 0) {
+                if(!mustJumpMoves.some(m => m.r === r && m.c === c)) {
+                    document.getElementById('status-msg').innerText = "ต้องกินตามกติกา!";
+                    return;
+                }
+            }
+            selected = {r, c};
+            document.getElementById('status-msg').innerText = "";
+            refreshBoard();
+        }
+
+        function onCellClick(tr, tc) {
+            if(!selected) return;
+            const move = getValidMove(selected.r, selected.c, tr, tc);
+            if(move) {
+                executeMove(selected.r, selected.c, tr, tc, move.jumped);
+            }
+        }
+
+        function getValidMove(fr, fc, tr, tc) {
+            if(board[tr][tc] !== 0) return null;
+            
+            // กรณีมีทางกิน (บังคับ)
+            if(mustJumpMoves.length > 0) {
+                const jump = mustJumpMoves.find(m => m.r === fr && m.c === fc && m.tr === tr && m.tc === tc);
+                return jump ? { jumped: jump.jumped } : null;
+            }
+
+            // กรณีเดินปกติ
+            const dr = tr - fr, dc = tc - fc;
+            const isKing = board[fr][fc] < 0;
+            if(!isKing) {
+                const forward = turn === 1 ? -1 : 1;
+                if(dr === forward && Math.abs(dc) === 1) return {};
+            } else {
+                if(Math.abs(dr) === Math.abs(dc) && isPathClear(fr, fc, tr, tc)) return {};
+            }
+            return null;
+        }
+
+        function isPathClear(fr, fc, tr, tc) {
+            const sr = Math.sign(tr - fr), sc = Math.sign(tc - fc);
+            let r = fr + sr, c = fc + sc;
+            while(r !== tr) {
+                if(board[r][c] !== 0) return false;
+                r += sr; c += sc;
+            }
+            return true;
+        }
+
+        function executeMove(fr, fc, tr, tc, jumped) {
+            let val = board[fr][fc];
+            board[tr][tc] = val;
+            board[fr][fc] = 0;
+
+            if(jumped) {
+                jumped.forEach(pos => board[pos.r][pos.c] = 0);
+            }
+
+            // เข้าฮอส
+            if(turn === 1 && tr === 0) board[tr][tc] = -1;
+            if(turn === 2 && tr === 7) board[tr][tc] = -2;
+
+            selected = null;
+            turn = turn === 1 ? 2 : 1;
+            refreshBoard();
+            startTimer();
+            checkWin();
+            if(turn === 2 && !isGameOver) setTimeout(aiPlay, 600);
+        }
+
+        function getBestJumps(player) {
+            let allPaths = [];
+            for(let r=0; r<8; r++) {
+                for(let c=0; c<8; c++) {
+                    if(Math.abs(board[r][c]) === player) {
+                        const paths = findJumps(r, c, board[r][c], board);
+                        paths.forEach(p => allPaths.push({r, c, tr: p.tr, tc: p.tc, jumped: p.jumped, count: p.jumped.length}));
+                    }
+                }
+            }
+            if(allPaths.length === 0) return [];
+            const maxCount = Math.max(...allPaths.map(p => p.count));
+            return allPaths.filter(p => p.count === maxCount);
+        }
+
+        function findJumps(r, c, val, curBoard) {
+            let results = [];
+            const isKing = val < 0;
+            const dirs = [[1,1], [1,-1], [-1,1], [-1,-1]];
+
+            dirs.forEach(([dr, dc]) => {
+                if(!isKing) {
+                    // เบี้ยกิน (ห้ามกินถอยหลัง)
+                    const forward = (Math.abs(val) === 1) ? -1 : 1;
+                    if(dr !== forward) return; 
+
+                    const jr = r+dr, jc = c+dc;
+                    const tr = r+dr*2, tc = c+dc*2;
+                    if(tr>=0 && tr<8 && tc>=0 && tc<8 && curBoard[tr][tc]===0) {
+                        const mid = curBoard[jr][jc];
+                        if(mid !== 0 && Math.abs(mid) !== Math.abs(val)) {
+                            results.push({tr, tc, jumped: [{r:jr, c:jc}]});
+                        }
+                    }
+                } else {
+                    // ฮอสกืน (ยาว)
+                    let jr = -1, jc = -1;
+                    for(let i=1; i<8; i++) {
+                        let nr = r+dr*i, nc = c+dc*i;
+                        if(nr<0 || nr>=8 || nc<0 || nc>=8) break;
+                        if(curBoard[nr][nc] !== 0) {
+                            if(Math.abs(curBoard[nr][nc]) === Math.abs(val)) break;
+                            if(jr !== -1) break;
+                            jr = nr; jc = nc;
+                        } else if(jr !== -1) {
+                            results.push({tr: nr, tc: nc, jumped: [{r:jr, c:jc}]});
+                        }
+                    }
+                }
+            });
+ 
